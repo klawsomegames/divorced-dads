@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-unsigned-ipa:
-    runs-on: macos-14
+    runs-on: macos-26
     steps:
       - name: Check out the project
         uses: actions/checkout@v4
