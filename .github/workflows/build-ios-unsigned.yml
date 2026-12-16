@@ -1,0 +1,90 @@
+name: Build unsigned iOS .ipa (AltStore/SideStore)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Fetch the game assets from the Android release
+        run: |
+          curl -fL -o divorced-dads.apk \
+            "https://github.com/klawsomegames/divorced-dads/releases/download/v1.0.1/Divorced.Dads.RC.V1.0.1.apk"
+          rm -rf www apk-assets
+          mkdir -p www apk-assets
+          unzip -q divorced-dads.apk 'assets/*' -d apk-assets
+          cp -a apk-assets/assets/. www/
+          test -f www/index.html
+          echo "Web assets unpacked into www/:"
+          find www -type f | wc -l
+
+      - name: Generate the iOS project
+        run: npx cap add ios
+
+      - name: Set the app version (1.0.1 / build 11)
+        run: |
+          PBXPROJ="ios/App/App.xcodeproj/project.pbxproj"
+          sed -i '' -E \
+            -e 's/MARKETING_VERSION = [^;]+;/MARKETING_VERSION = 1.0.1;/g' \
+            -e 's/CURRENT_PROJECT_VERSION = [^;]+;/CURRENT_PROJECT_VERSION = 11;/g' \
+            "$PBXPROJ"
+          grep -q 'MARKETING_VERSION = 1.0.1;' "$PBXPROJ"
+          grep -q 'CURRENT_PROJECT_VERSION = 11;' "$PBXPROJ"
+          grep -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' "$PBXPROJ" | sort -u
+
+      - name: Sync web assets into the iOS project
+        run: npx cap sync ios
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios/App
+        run: pod install
+
+      - name: Build the app with signing disabled
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package the unsigned .ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          echo "Built app version / bundle id:"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry "DivorcedDads-RC-V1.0.1-iOS-unsigned.ipa" Payload
+          echo "--- .ipa contents (top) ---"
+          unzip -l "DivorcedDads-RC-V1.0.1-iOS-unsigned.ipa" | head -30
+          ls -la "DivorcedDads-RC-V1.0.1-iOS-unsigned.ipa"
+
+      - name: Upload the .ipa as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DivorcedDads-RC-V1.0.1-iOS-unsigned
+          path: DivorcedDads-RC-V1.0.1-iOS-unsigned.ipa
+          if-no-files-found: error
